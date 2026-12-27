@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>حاسبة الحراثة</title>
+<meta name="description" content="ترسم الأرض المحروثة على الخارطة وتحسب مساحتها بالدونم أثناء حركة المكينة">
+<meta name="theme-color" content="#f6f3ea">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="mapBox">
+  <div id="map" dir="ltr"></div>
+  <div id="top">
+    <div class="pill" role="status"><i id="dot"></i><span id="gps">أدور على موقعك</span></div>
+    <p class="warn" id="msg" role="alert" hidden></p>
+  </div>
+  <button id="locate" aria-label="روح لموقعي">
+    <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+  </button>
+</div>
+
+<section class="sheet" id="setup">
+  <label for="width">عرض الشغل بالمتر</label>
+  <div class="width">
+    <button id="wider" aria-label="زيد العرض">+</button>
+    <input id="width" inputmode="decimal" autocomplete="off" placeholder="2.5">
+    <button id="narrower" aria-label="نقص العرض">−</button>
+  </div>
+  <button class="big" id="start">ابدأ الحراثة</button>
+  <div class="links">
+    <button id="openHistory">أشغالي</button>
+    <button id="demo">تجربة</button>
+    <button id="openHelp">شلون أستعمله؟</button>
+  </div>
+</section>
+
+<section class="sheet" id="work" hidden>
+  <div class="readout"><b class="num" id="area">0.00</b><span>دونم<small><span class="num" id="m2">0</span> م²</small></span></div>
+  <div class="facts">
+    <div><b class="num" id="dist">0.00</b><span>كيلومتر</span></div>
+    <div><b class="num" id="time">0:00</b><span>وقت الشغل</span></div>
+    <div><b class="num" id="speed">0.0</b><span>كم بالساعة</span></div>
+  </div>
+  <div class="row" id="actions">
+    <button class="big" id="pause">وقف مؤقت</button>
+    <button class="big stop" id="finish">خلصت</button>
+  </div>
+  <button class="big" id="back" hidden>رجوع</button>
+</section>
+
+<dialog id="ask">
+  <h2 id="askText"></h2>
+  <button class="big" id="yes"></button>
+  <button class="plain" id="no">لا، رجوع</button>
+</dialog>
+
+<dialog id="history">
+  <h2>أشغالي</h2>
+  <p id="none">بعد ما عندك شغل محفوظ. اضغط «ابدأ الحراثة» وأول شغل يطلع هنا.</p>
+  <ul id="list"></ul>
+  <button class="plain" data-close>سد</button>
+</dialog>
+
+<dialog id="help">
+  <h2>شلون أستعمله؟</h2>
+  <p>قيس بالفيتة عرض الكاع اللي تنحرث بمشية وحدة، واكتبه بالمتر.</p>
+  <p>ثبّت الموبايل بالمكينة بمكان يشوف السما، وخليه على الشاحنة.</p>
+  <p>اضغط «ابدأ الحراثة» من تنزل المحراث. المضلع ينرسم وانت تمشي. الدورة براس الخط ما تحتاج توقف.</p>
+  <p>إذا رفعت المحراث ورحت لمكان ثاني اضغط «وقف مؤقت»، وبعدين «كمّل».</p>
+  <p id="keepOpen">خلي الشاشة مفتوحة على البرنامج. إذا انطفت أو فتحت برنامج ثاني، الحساب يوقف.</p>
+  <p>الدونم هنا هو الدونم العراقي: 2500 متر مربع.</p>
+  <button class="plain" data-close>فهمت</button>
+</dialog>
+
+<script src="leaflet/leaflet.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

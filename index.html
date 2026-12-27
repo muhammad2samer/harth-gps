@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>حاسبة الحراثة: نصّبها على موبايلك</title>
+<meta name="description" content="ترسم الأرض المحروثة على الخارطة وتحسب مساحتها بالدونم أثناء حركة المكينة">
+<meta property="og:title" content="حاسبة الحراثة">
+<meta property="og:description" content="ترسم الأرض المحروثة على الخارطة وتحسب مساحتها بالدونم أثناء حركة المكينة">
+<meta name="theme-color" content="#f6f3ea">
+<link rel="icon" href="app/icon-192.png">
+<style>
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { background: #f6f3ea; color: #23190f; font: 19px/1.6 "Segoe UI", Tahoma, "Noto Sans Arabic", system-ui, sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: 28px 20px 40px; display: flex; flex-direction: column; gap: 18px; }
+header { display: flex; align-items: center; gap: 16px; }
+header img { width: 84px; height: 84px; border-radius: 20px; }
+h1 { font-size: 30px; line-height: 1.25; }
+h2 { font-size: 22px; margin-bottom: 8px; }
+.big { display: grid; place-items: center; min-height: 72px; padding: 8px 16px; border-radius: 14px; background: #1d6b38; color: #fff; font-size: 23px; font-weight: 700; text-decoration: none; text-align: center; }
+.big:focus-visible, a:focus-visible { outline: 4px solid #2467c9; outline-offset: 2px; }
+section { border-top: 2px solid #d3c8b4; padding-top: 16px; }
+ol { padding-inline-start: 26px; margin-top: 14px; }
+li { margin-bottom: 8px; }
+.note { color: #65584a; font-size: 17px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="app/icon-192.png" alt="">
+    <h1>حاسبة الحراثة</h1>
+  </header>
+  <p>تمشي المكينة، والبرنامج يرسم الأرض المحروثة على الخارطة ويحسبها بالدونم.</p>
+
+  <section id="android">
+    <h2>أندرويد</h2>
+    <a class="big" href="HARTH-GPS.apk" download>نزّل التطبيق</a>
+    <ol>
+      <li>افتح الملف من ينزل. إذا طلع «مصدر غير معروف» اسمح بالتنصيب، لأن التطبيق مو من Google Play.</li>
+      <li>اسمح بالموقع واختار «الدقيق».</li>
+      <li>من تبدأ الحراثة يسألك عن البطارية، اضغط «سماح» حتى يحسب والشاشة مطفية.</li>
+    </ol>
+    <p class="note">يحتاج أندرويد 7 أو أحدث. إذا ما بدا التنزيل، افتح هذا الرابط بمتصفح Chrome.</p>
+  </section>
+
+  <section id="iphone">
+    <h2>آيفون</h2>
+    <a class="big" href="app/">افتح البرنامج</a>
+    <ol>
+      <li>افتحه بمتصفح Safari، واضغط زر المشاركة، واختار «إضافة إلى الشاشة الرئيسية».</li>
+      <li>اسمح بالموقع أول ما يسألك.</li>
+      <li>بالآيفون لازم تبقى الشاشة مفتوحة وقت الحراثة.</li>
+    </ol>
+  </section>
+
+  <p class="note">موقعك وأشغالك تنحفظ بموبايلك بس. صور الخارطة تجي من Esri.</p>
+</main>
+<script>
+// Show the visitor's own phone first.
+if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1)) {
+  document.getElementById("android").before(document.getElementById("iphone"));
+}
+</script>
+</body>
+</html>
