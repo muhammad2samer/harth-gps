@@ -71,6 +71,18 @@
   <button class="plain" data-close>فهمت</button>
 </dialog>
 
+<script>
+// If a part of the program fails, say so on the screen instead of looking stuck.
+addEventListener("error", (e) => {
+  const file = e.target && (e.target.src || e.target.href);
+  if (e.target !== window && !/^(SCRIPT|LINK)$/.test(e.target.tagName)) return; // a map picture
+  document.getElementById("dot").className = "bad";
+  document.getElementById("gps").textContent = "صار خلل بالبرنامج";
+  const msg = document.getElementById("msg");
+  msg.hidden = false;
+  msg.textContent = "دز صورة هذه الشاشة: " + (file ? file.split("/").pop() : e.message + " " + (e.lineno || ""));
+}, true);
+</script>
 <script src="leaflet/leaflet.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>

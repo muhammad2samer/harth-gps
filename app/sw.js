@@ -1,6 +1,6 @@
 // Keeps the app usable with no internet in the field.
 // Change VERSION whenever any app file changes, or phones keep the old copy.
-const VERSION = "harth-6";
+const VERSION = "harth-7";
 const FILES = ["./", "index.html", "style.css", "app.js", "engine.js", "leaflet/leaflet.js", "leaflet/leaflet.css", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 // Map pictures already seen are kept, so the user's own land still shows offline.
 const TILES = "harth-tiles";
