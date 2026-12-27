@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const DONUM = 2500; // Iraqi donum, m2
 // Present only inside the Android app: records GPS with the screen off.
 const native = window.HarthNative || null;
-const KEY = { width: "harth-width", current: "harth-current", history: "harth-history" };
+const KEY = { current: "harth-current", history: "harth-history" };
 
 function load(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -22,16 +22,43 @@ let lastFixAt = 0, lastSave = 0, nextArea = 0;
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
 const map = L.map("map", { zoomControl: false, preferCanvas: true, minZoom: 1, maxZoom: 20, worldCopyJump: true })
   .setView([25, 44], innerWidth < 700 ? 1 : 2);
-// Rural imagery is often missing above level 17, so closer zooms enlarge that level.
-L.tileLayer(ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}", {
-  maxNativeZoom: 17, maxZoom: 20, crossOrigin: true, attribution: "Esri, Maxar, Earthstar Geographics",
-}).addTo(map);
-L.tileLayer(ESRI + "Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", {
-  maxNativeZoom: 17, maxZoom: 20, crossOrigin: true,
-}).addTo(map);
+// Phone screens pack 2-3 dots per pixel: load pictures one level deeper at half size.
+const SHARP = devicePixelRatio > 1.2 ? 1 : 0;
+map.createPane("names").style.zIndex = 250;
+function mapLayer(service, deepest, extra) {
+  return L.tileLayer(ESRI + service + "/MapServer/tile/{z}/{y}/{x}", {
+    tileSize: 256 >> SHARP, zoomOffset: SHARP, maxNativeZoom: deepest - SHARP, maxZoom: 20, crossOrigin: true,
+    updateWhenZooming: false, keepBuffer: 1, ...extra, // few requests: field internet is slow
+  }).addTo(map);
+}
+const photo = mapLayer("World_Imagery", 17, { className: "photo", attribution: "Esri, Maxar, Earthstar Geographics" });
+mapLayer("Reference/World_Boundaries_and_Places", 14, { pane: "names" });
+
+// Level 17 exists everywhere, 18 almost, 19 in places: ask once what this spot has.
+let detailAt = null;
+async function findDetail(lat, lon) {
+  if (detailAt && map.distance(detailAt, [lat, lon]) < 3000) return;
+  detailAt = [lat, lon];
+  for (const level of [19, 18]) {
+    const { x, y } = map.project([lat, lon], level).divideBy(256).floor();
+    try {
+      const url = `${ESRI}World_Imagery/MapServer/tilemap/${level}/${y - 1}/${x - 1}/3/3`;
+      const answer = await (await fetch(url, { signal: AbortSignal.timeout(8000) })).json();
+      if (!answer.data || answer.data.includes(0)) continue;
+    } catch {
+      detailAt = null; // no internet: try again with a later position
+      return;
+    }
+    if (photo.options.maxNativeZoom !== level - SHARP) {
+      photo.options.maxNativeZoom = level - SHARP;
+      photo.redraw();
+    }
+    return;
+  }
+}
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($("map"));
 
-const shape = L.polygon([], { color: "#ffd21f", weight: 3, fillColor: "#ff8a00", fillOpacity: 0.45, interactive: false }).addTo(map);
+const shape = L.polygon([], { color: "#ffd21f", weight: 3, fillColor: "#ff8a00", fillOpacity: 0.3, interactive: false }).addTo(map);
 const track = L.polyline([], { color: "#fff", weight: 1.5, opacity: 0.8, interactive: false }).addTo(map);
 const halo = L.circle([0, 0], { radius: 0, stroke: false, fillColor: "#2467c9", fillOpacity: 0.2, interactive: false });
 const marker = L.circleMarker([0, 0], { radius: 10, color: "#fff", weight: 4, fillColor: "#2467c9", fillOpacity: 1, interactive: false });
@@ -51,8 +78,9 @@ function flyHere() {
   map.once("moveend", done);
   setTimeout(done, 6000);
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) map.setView([here.lat, here.lon], zoom, { animate: false });
-  else map.flyTo([here.lat, here.lon], zoom, { duration: arrived ? 1 : 3 });
+  else map.flyTo([here.lat, here.lon], zoom, { duration: arrived ? 1 : 2 });
   arrived = true;
+  if (here.accuracy <= 3000) findDetail(here.lat, here.lon);
 }
 $("locate").onclick = () => {
   setFollow(true);
@@ -161,33 +189,17 @@ function message(text, seconds) { // seconds: hide by itself, so it does not cov
 }
 
 /* ---------- setup ---------- */
-function readWidth() {
-  const text = $("width").value.trim()
-    .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[٫,،]/g, ".");
-  const w = Number(text);
-  return text && w >= 0.5 && w <= 20 ? Math.round(w * 100) / 100 : null;
-}
-function bump(by) {
-  const w = Math.min(20, Math.max(0.5, (readWidth() ?? 2.5) + by));
-  $("width").value = String(Math.round(w * 10) / 10);
-}
-$("wider").onclick = () => bump(0.1);
-$("narrower").onclick = () => bump(-0.1);
-
 $("start").onclick = () => {
-  const w = readWidth();
-  if (!w) { message("اكتب عرض الشغل بالمتر، من 0.5 إلى 20."); $("width").focus(); return; }
   if (!window.isSecureContext || (denied && !native)) { watchLocation(); return; }
-  save(KEY.width, w);
   if (native) {
     native.clear();
     if (!startRecording()) return;
   }
-  openJob({ tracker: new PlowTracker(w), activeMs: 0, startedAt: Date.now(), demo: false });
+  openJob({ tracker: new PlowTracker(), activeMs: 0, startedAt: Date.now(), demo: false });
   resume();
 };
 $("demo").onclick = () => {
-  openJob({ tracker: new PlowTracker(readWidth() || 2.5), activeMs: 0, startedAt: Date.now(), demo: true });
+  openJob({ tracker: new PlowTracker(), activeMs: 0, startedAt: Date.now(), demo: true });
   resume();
 };
 
@@ -202,7 +214,7 @@ function startRecording() {
 
 /* ---------- working ---------- */
 function openJob(data) {
-  job = { seq: 0, running: false, since: 0, land: 0, rings: [], done: false, gapsShown: data.tracker.gaps, ...data };
+  job = { seq: 0, running: false, since: 0, land: 0, inside: 0, rings: [], done: false, gapsShown: data.tracker.gaps, ...data };
   nextArea = 0;
   $("setup").hidden = true;
   $("work").hidden = false;
@@ -268,7 +280,7 @@ $("finish").onclick = async () => {
   if (!job.demo && !job.tracker.distance) localStorage.removeItem(KEY.current); // nothing was ploughed
   else if (!job.demo) {
     const rings = job.rings.map((r) => r.map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]));
-    const item = { at: job.startedAt, land: Math.round(job.land), distance: Math.round(job.tracker.distance), ms: job.activeMs, width: job.tracker.width, rings };
+    const item = { at: job.startedAt, land: Math.round(job.land), distance: Math.round(job.tracker.distance), ms: job.activeMs, inside: Math.round(job.inside), rings };
     // The unfinished copy is dropped only once the result is safely stored.
     if (save(KEY.history, [item, ...(load(KEY.history) || [])])) {
       localStorage.removeItem(KEY.current);
@@ -330,16 +342,20 @@ function refresh(force) {
   if (force || now >= nextArea) {
     const land = job.tracker.land();
     job.land = land.area;
+    job.inside = land.inside;
     job.rings = land.rings;
     drawJob();
     const took = performance.now() - now;
     nextArea = performance.now() + Math.max(job.demo ? 150 : 900, took * 20); // spare the battery on big fields
   }
-  showFacts(job.land, job.tracker.distance, job.activeMs + (job.running ? Date.now() - job.since : 0), job.tracker.speed);
+  showFacts(job.land, job.tracker.distance, job.activeMs + (job.running ? Date.now() - job.since : 0), job.tracker.speed, job.inside);
 }
-function showFacts(land, distance, ms, speed) {
+function showFacts(land, distance, ms, speed, inside) {
   const min = Math.floor(ms / 60000);
   $("area").textContent = donum(land);
+  // Driving round the edge leaves the middle unploughed; show that whole plot separately.
+  $("inside").hidden = !(inside - land > Math.max(150, land * 0.1));
+  $("insideArea").textContent = donum(inside || 0);
   $("m2").textContent = Math.round(land).toLocaleString("en-US");
   $("dist").textContent = (distance / 1000).toFixed(2);
   $("time").textContent = Math.floor(min / 60) + ":" + String(min % 60).padStart(2, "0");
@@ -381,7 +397,7 @@ function showOld(it) {
   $("work").hidden = false;
   $("actions").hidden = true;
   $("back").hidden = false;
-  showFacts(it.land, it.distance, it.ms, it.ms ? it.distance / (it.ms / 1000) : 0);
+  showFacts(it.land, it.distance, it.ms, it.ms ? it.distance / (it.ms / 1000) : 0, it.inside);
   shape.setLatLngs(it.rings);
   map.invalidateSize({ pan: false });
   fitShape();
@@ -412,17 +428,19 @@ function ask(text, yes) {
   $("askText").textContent = text;
   $("yes").textContent = yes;
   return new Promise((resolve) => {
-    d.returnValue = "";
-    $("yes").onclick = () => d.close("yes");
-    $("no").onclick = () => d.close("");
-    d.onclose = () => resolve(d.returnValue === "yes");
+    // Answer from the tap itself: the dialog's "close" event never comes if the
+    // screen is switched off right after it.
+    const answer = (value) => () => { resolve(value); d.close(); };
+    $("yes").onclick = answer(true);
+    $("no").onclick = answer(false);
+    d.oncancel = answer(false); // back button
     d.showModal();
   });
 }
 
 // A pretend 50 x 100 m field (2 donum) beside the user, ploughed at 40x speed.
 function startDemo() {
-  const t = job.tracker, w = t.width;
+  const t = job.tracker, w = 2.5;
   if (!job.path) {
     job.path = [];
     const n = Math.max(1, Math.ceil((50 - w) / w - 1e-9) + 1);
@@ -456,7 +474,6 @@ function startDemo() {
 }
 
 /* ---------- start-up ---------- */
-$("width").value = load(KEY.width) || "";
 setFollow(true);
 watchLocation();
 const unfinished = load(KEY.current);

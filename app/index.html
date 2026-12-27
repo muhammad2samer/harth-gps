@@ -25,12 +25,6 @@
 </div>
 
 <section class="sheet" id="setup">
-  <label for="width">عرض الشغل بالمتر</label>
-  <div class="width">
-    <button id="wider" aria-label="زيد العرض">+</button>
-    <input id="width" inputmode="decimal" autocomplete="off" placeholder="2.5">
-    <button id="narrower" aria-label="نقص العرض">−</button>
-  </div>
   <button class="big" id="start">ابدأ الحراثة</button>
   <div class="links">
     <button id="openHistory">أشغالي</button>
@@ -41,6 +35,7 @@
 
 <section class="sheet" id="work" hidden>
   <div class="readout"><b class="num" id="area">0.00</b><span>دونم<small><span class="num" id="m2">0</span> م²</small></span></div>
+  <p id="inside" hidden>داخل الحدود اللي مشيتها: <b><span class="num" id="insideArea"></span> دونم</b></p>
   <div class="facts">
     <div><b class="num" id="dist">0.00</b><span>كيلومتر</span></div>
     <div><b class="num" id="time">0:00</b><span>وقت الشغل</span></div>
@@ -68,9 +63,9 @@
 
 <dialog id="help">
   <h2>شلون أستعمله؟</h2>
-  <p>قيس بالفيتة عرض الكاع اللي تنحرث بمشية وحدة، واكتبه بالمتر.</p>
   <p>ثبّت الموبايل بالمكينة بمكان يشوف السما، وخليه على الشاحنة.</p>
-  <p>اضغط «ابدأ الحراثة» من تنزل المحراث. المضلع ينرسم وانت تمشي. الدورة براس الخط ما تحتاج توقف.</p>
+  <p>اضغط «ابدأ الحراثة» من تنزل المحراث. المضلع ينرسم والمساحة تنحسب وانت تمشي. الدورة براس الخط ما تحتاج توقف.</p>
+  <p>البرنامج يعرف عرض الشغل وحده من المسافة بين خط وخط، فالرقم ينضبط أكثر بعد الخط الثاني.</p>
   <p>إذا رفعت المحراث ورحت لمكان ثاني اضغط «وقف مؤقت»، وبعدين «كمّل».</p>
   <p id="keepOpen">خلي الشاشة مفتوحة على البرنامج. إذا انطفت أو فتحت برنامج ثاني، الحساب يوقف.</p>
   <p>الدونم هنا هو الدونم العراقي: 2500 متر مربع.</p>

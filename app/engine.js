@@ -1,12 +1,13 @@
 /*
  * Ploughed-area engine: turns a stream of GPS fixes into worked area.
  *
- * Two figures come out:
- *  - land():        the ground actually covered, each spot counted once. Swaths are
- *    painted on a 0.5 m grid, then gaps of a few metres between neighbouring
- *    passes are closed, because phone GPS wanders by about that much and would
- *    otherwise leave false stripes.
- *  - workArea():  distance x implement width, so overlaps count twice.
+ * land() is the ground actually covered, each spot counted once. Swaths are
+ * painted on a 0.5 m grid, then gaps of a few metres between neighbouring passes
+ * are closed, because phone GPS wanders by about that much and would otherwise
+ * leave false stripes.
+ *
+ * Nobody types the implement width: it is read from the distance between
+ * neighbouring passes. Until there are two passes, DEFAULT_WIDTH is assumed.
  */
 (function (root) {
   "use strict";
@@ -18,6 +19,10 @@
   const MAX_SPEED = 6; // m/s (about 21 km/h): faster is road travel or a GPS jump
   const MAX_GAP_MS = 12000; // longer silence: the path in between is unknown
   const MIN_STEP = 3; // metres between recorded points
+  const DEFAULT_WIDTH = 2.5; // metres, until the passes show the real one
+  const MIN_WIDTH = 1.2;
+  const MAX_WIDTH = 7; // passes further apart are taken as separate strips
+  const HASH = 8; // metres; side of the squares used to look up nearby points
 
   function metresPerDegree(latDeg) {
     const f = (latDeg * Math.PI) / 180;
@@ -74,8 +79,10 @@
   }
 
   class PlowTracker {
-    constructor(width) {
+    constructor(width = DEFAULT_WIDTH) {
       this.width = width;
+      this.near = new Map(); // square -> recorded points in it
+      this.points = [];
       this.origin = null; // {lat, lon}
       this.lines = []; // [[ [x, y], ... ], ...] in metres from origin
       this.distance = 0;
@@ -176,7 +183,9 @@
       if (this.line.length > 1) this._paint(a, a); // round the joint on bends
       this._paint(a, b);
       this.line.push(b);
-      this.distance += Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const step = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      this._remember(a, b, step);
+      this.distance += step;
       this.anchor.x = x;
       this.anchor.y = y;
     }
@@ -216,19 +225,69 @@
       }
     }
 
-    workArea() {
-      return this.distance * this.width;
+    // Middle of each step with its direction, for finding the pass next to it.
+    _remember(a, b, step) {
+      if (step < 0.5) return;
+      const p = { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, ux: (b[0] - a[0]) / step, uy: (b[1] - a[1]) / step, at: this.distance, half: step / 2 };
+      this.points.push(p);
+      const key = Math.floor(p.x / HASH) + "," + Math.floor(p.y / HASH);
+      const square = this.near.get(key);
+      if (square) square.push(p);
+      else this.near.set(key, [p]);
+    }
+
+    /** Median sideways distance to the nearest parallel pass, or null if too few passes. */
+    _measureWidth() {
+      const every = Math.max(1, Math.floor(this.points.length / 500));
+      const found = [];
+      for (let i = 0; i < this.points.length; i += every) {
+        const p = this.points[i];
+        const kx = Math.floor(p.x / HASH), ky = Math.floor(p.y / HASH);
+        let left = Infinity, right = Infinity;
+        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+          for (const q of this.near.get(kx + ox + "," + (ky + oy)) || []) {
+            if (Math.abs(q.at - p.at) < 20 || Math.abs(p.ux * q.ux + p.uy * q.uy) < 0.94) continue;
+            const dx = q.x - p.x, dy = q.y - p.y;
+            if (Math.abs(dx * p.ux + dy * p.uy) > p.half + q.half) continue;
+            const side = dx * p.uy - dy * p.ux;
+            if (side > 0.6) right = Math.min(right, side);
+            else if (side < -0.6) left = Math.min(left, -side);
+          }
+        }
+        if (left <= MAX_WIDTH) found.push(left);
+        if (right <= MAX_WIDTH) found.push(right);
+      }
+      if (found.length < 12) return null;
+      found.sort((a, b) => a - b);
+      return Math.max(MIN_WIDTH, found[Math.floor(found.length / 2)]);
+    }
+
+    _updateWidth() {
+      const width = this._measureWidth();
+      if (width === null || Math.abs(width - this.width) < 0.2) return;
+      this.width = Math.round(width * 10) / 10;
+      this.chunks.clear();
+      for (const line of this.lines) {
+        for (let i = 1; i < line.length; i++) {
+          if (i > 1) this._paint(line[i - 1], line[i - 1]);
+          this._paint(line[i - 1], line[i]);
+        }
+      }
     }
 
     landArea() {
       return this.land().area;
     }
 
-    /** {area, rings}: rings are [[lat, lon], ...], holes included (even-odd fill). */
+    /**
+     * {area, rings, inside}: rings are [[lat, lon], ...], holes included (even-odd
+     * fill); inside is the whole area within the outer edges, holes counted too.
+     */
     land() {
+      this._updateWidth();
       const radius = Math.min(3, Math.max(2, this.width * 0.75));
       const seen = new Set();
-      let area = 0;
+      let area = 0, inside = 0;
       const rings = [];
       for (const [key, first] of this.chunks) {
         if (seen.has(key)) continue;
@@ -247,9 +306,10 @@
         }
         const part = closeGroup(group, radius);
         area += part.area;
+        inside += part.inside;
         for (const ring of part.rings) rings.push(ring.map((p) => this.unproject(p[0], p[1])));
       }
-      return { area, rings };
+      return { area, rings, inside };
     }
 
     toJSON() {
@@ -371,11 +431,18 @@
     const inside = squaredDistance(grid, 0, w, h);
     let n = 0;
     for (let i = 0; i < grid.length; i++) if (inside[i] > r2) n++;
+    let hollow = 0;
     const rings = traceRings((i) => inside[i] > r2, w, h)
       .map((ring) => simplifyRing(ring, 0.9))
       .filter((ring) => ring.length > 2)
       .map((ring) => ring.map((p) => [(p[0] - pad) * cell + kx0 * CHUNK * CELL, (p[1] - pad) * cell + ky0 * CHUNK * CELL]));
-    return { area: n * cell * cell, rings };
+    for (const ring of rings) {
+      let twice = 0;
+      ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; twice += p[0] * q[1] - q[0] * p[1]; });
+      if (twice < 0) hollow -= twice / 2; // holes run the other way round
+    }
+    const area = n * cell * cell;
+    return { area, rings, inside: area + hollow };
   }
 
   root.PlowTracker = PlowTracker;

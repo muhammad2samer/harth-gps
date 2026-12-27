@@ -1,10 +1,10 @@
 // Keeps the app usable with no internet in the field.
 // Change VERSION whenever any app file changes, or phones keep the old copy.
-const VERSION = "harth-3";
+const VERSION = "harth-5";
 const FILES = ["./", "index.html", "style.css", "app.js", "engine.js", "leaflet/leaflet.js", "leaflet/leaflet.css", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 // Map pictures already seen are kept, so the user's own land still shows offline.
 const TILES = "harth-tiles";
-const MAX_TILES = 800;
+const MAX_TILES = 2000;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -41,7 +41,7 @@ async function tile(request) {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.hostname === "server.arcgisonline.com") event.respondWith(tile(event.request));
+  if (url.hostname === "server.arcgisonline.com" && url.pathname.includes("/tile/")) event.respondWith(tile(event.request));
   else if (url.origin === location.origin) {
     event.respondWith(
       caches
