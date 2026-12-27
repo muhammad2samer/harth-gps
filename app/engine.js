@@ -1,28 +1,22 @@
 /*
- * Ploughed-area engine: turns a stream of GPS fixes into worked area.
+ * Boundary engine: turns a stream of GPS fixes into one plot outline and its area.
  *
- * land() is the ground actually covered, each spot counted once. Swaths are
- * painted on a 0.5 m grid, then gaps of a few metres between neighbouring passes
- * are closed, because phone GPS wanders by about that much and would otherwise
- * leave false stripes.
- *
- * Nobody types the implement width: it is read from the distance between
- * neighbouring passes. Until there are two passes, DEFAULT_WIDTH is assumed.
+ * The machine drives along the edge of the plot; its path is the outline. The
+ * result is the outer edge of everything the path encloses, so driving past the
+ * starting point, a second lap, or work inside the plot does not change the area.
  */
 (function (root) {
   "use strict";
 
-  const CELL = 0.5; // metres
-  const CHUNK = 64; // cells per chunk side
-  const MAX_CELLS = 4e6; // above this a cluster is processed on a 1 m grid
   const MAX_ACCURACY = 20; // metres; worse fixes are dropped
-  const MAX_SPEED = 6; // m/s (about 21 km/h): faster is road travel or a GPS jump
-  const MAX_GAP_MS = 12000; // longer silence: the path in between is unknown
+  const MAX_SPEED = 14; // m/s (about 50 km/h): faster is a GPS jump
+  const MAX_GAP_MS = 12000; // a longer silence is reported; the path is joined straight
   const MIN_STEP = 3; // metres between recorded points
-  const DEFAULT_WIDTH = 2.5; // metres, until the passes show the real one
-  const MIN_WIDTH = 1.2;
-  const MAX_WIDTH = 7; // passes further apart are taken as separate strips
-  const HASH = 8; // metres; side of the squares used to look up nearby points
+  const CLOSE = 8; // metres: coming back this near to the path closes the outline
+  const MIN_LAP = 40; // metres of driving before it can close
+  const MIN_LOOP = 100; // m2
+  // 4*pi*area / length^2 of a loop. Rows driven side by side score far lower than a plot.
+  const MIN_ROUND = 0.1;
 
   function metresPerDegree(latDeg) {
     const f = (latDeg * Math.PI) / 180;
@@ -32,83 +26,157 @@
     };
   }
 
-  // Squared distance (in cells) from every cell to the nearest cell where src === target.
-  function squaredDistance(src, target, w, h) {
-    const INF = w + h;
-    const g = new Int32Array(w * h);
-    for (let x = 0; x < w; x++) {
-      let d = INF;
-      for (let y = 0, i = x; y < h; y++, i += w) {
-        d = src[i] === target ? 0 : Math.min(INF, d + 1);
-        g[i] = d;
-      }
-      d = INF;
-      for (let y = h - 1, i = x + (h - 1) * w; y >= 0; y--, i -= w) {
-        d = Math.min(g[i], d + 1);
-        g[i] = d;
-      }
-    }
-    const row = new Float64Array(w);
-    const v = new Int32Array(w);
-    const z = new Float64Array(w + 1);
-    for (let y = 0; y < h; y++) {
-      const o = y * w;
-      for (let x = 0; x < w; x++) row[x] = g[o + x] * g[o + x];
-      let k = 0;
-      v[0] = 0;
-      z[0] = -Infinity;
-      z[1] = Infinity;
-      for (let q = 1; q < w; q++) {
-        let s = (row[q] + q * q - row[v[k]] - v[k] * v[k]) / (2 * (q - v[k]));
-        while (s <= z[k]) {
-          k--;
-          s = (row[q] + q * q - row[v[k]] - v[k] * v[k]) / (2 * (q - v[k]));
-        }
-        k++;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = Infinity;
-      }
-      k = 0;
-      for (let q = 0; q < w; q++) {
-        while (z[k + 1] < q) k++;
-        g[o + q] = (q - v[k]) * (q - v[k]) + row[v[k]];
-      }
-    }
-    return g;
+  const cross = (a, b) => a[0] * b[1] - b[0] * a[1];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  function ringArea(ring) {
+    let twice = 0;
+    for (let i = 0; i < ring.length; i++) twice += cross(ring[i], ring[(i + 1) % ring.length]);
+    return Math.abs(twice) / 2;
   }
 
-  class PlowTracker {
-    constructor(width = DEFAULT_WIDTH) {
-      this.width = width;
-      this.near = new Map(); // square -> recorded points in it
-      this.points = [];
+  /** The largest loop the path makes by coming back near itself: [i, j] or null. */
+  function findLoop(pts) {
+    const at = [0], sum = [0];
+    for (let i = 1; i < pts.length; i++) {
+      at.push(at[i - 1] + dist(pts[i - 1], pts[i]));
+      sum.push(sum[i - 1] + cross(pts[i - 1], pts[i]));
+    }
+    const squares = new Map();
+    const loops = [];
+    let largest = 0;
+    for (let j = 0; j < pts.length; j++) {
+      const kx = Math.floor(pts[j][0] / CLOSE), ky = Math.floor(pts[j][1] / CLOSE);
+      for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+        for (const i of squares.get(kx + ox + "," + (ky + oy)) || []) {
+          if (at[j] - at[i] < MIN_LAP) continue;
+          const gap = dist(pts[i], pts[j]);
+          if (gap > CLOSE) continue;
+          const area = Math.abs(sum[j] - sum[i] + cross(pts[j], pts[i])) / 2;
+          const length = at[j] - at[i] + gap;
+          if (area < MIN_LOOP || (4 * Math.PI * area) / (length * length) < MIN_ROUND) continue;
+          largest = Math.max(largest, area);
+          loops.push({ i, j, gap, area });
+        }
+      }
+      const key = kx + "," + ky;
+      if (squares.has(key)) squares.get(key).push(j);
+      else squares.set(key, [j]);
+    }
+    // Among near-equal loops take the one that closes tightest.
+    let best = null;
+    for (const l of loops) if (l.area > largest * 0.97 && (!best || l.gap < best.gap)) best = l;
+    return best && [best.i, best.j];
+  }
+
+  /** Outer edge of the area enclosed by the given segments [[a, b], ...] of points. */
+  function outerEdge(points, segments) {
+    // Shifts of under a centimetre: no two segments then overlap or touch exactly.
+    const nodes = points.map((p, i) => [p[0] + 0.004 * Math.sin(i * 12.9898), p[1] + 0.004 * Math.sin(i * 78.233)]);
+    const cuts = segments.map(([a, b]) => [[0, a], [1, b]]);
+    const squares = new Map();
+    const SIDE = 12;
+    segments.forEach(([a, b], n) => {
+      const p = nodes[a], q = nodes[b];
+      const x0 = Math.floor(Math.min(p[0], q[0]) / SIDE), x1 = Math.floor(Math.max(p[0], q[0]) / SIDE);
+      const y0 = Math.floor(Math.min(p[1], q[1]) / SIDE), y1 = Math.floor(Math.max(p[1], q[1]) / SIDE);
+      const tested = new Set();
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+        // Skip squares the segment does not come near (long straight joins).
+        const cx = (x + 0.5) * SIDE - p[0], cy = (y + 0.5) * SIDE - p[1];
+        const dx = q[0] - p[0], dy = q[1] - p[1];
+        if (Math.abs(cx * dy - cy * dx) > Math.hypot(dx, dy) * SIDE) continue;
+        const key = x + "," + y;
+        const list = squares.get(key);
+        if (!list) { squares.set(key, [n]); continue; }
+        for (const m of list) {
+          if (tested.has(m)) continue;
+          tested.add(m);
+          const [c, d] = segments[m];
+          if (a === c || a === d || b === c || b === d) continue;
+          const r = nodes[c], s = nodes[d];
+          const ex = s[0] - r[0], ey = s[1] - r[1];
+          const det = dx * ey - dy * ex;
+          if (det === 0) continue;
+          const t = ((r[0] - p[0]) * ey - (r[1] - p[1]) * ex) / det;
+          const u = ((r[0] - p[0]) * dy - (r[1] - p[1]) * dx) / det;
+          if (t <= 0 || t >= 1 || u <= 0 || u >= 1) continue;
+          const id = nodes.push([p[0] + t * dx, p[1] + t * dy]) - 1;
+          cuts[n].push([t, id]);
+          cuts[m].push([u, id]);
+        }
+        list.push(n);
+      }
+    });
+    const next = new Map(); // node -> neighbouring nodes
+    const join = (a, b) => { if (next.has(a)) next.get(a).add(b); else next.set(a, new Set([b])); };
+    let edges = 0;
+    for (const cut of cuts) {
+      cut.sort((a, b) => a[0] - b[0]);
+      for (let i = 1; i < cut.length; i++) {
+        join(cut[i - 1][1], cut[i][1]);
+        join(cut[i][1], cut[i - 1][1]);
+        edges++;
+      }
+    }
+    // Walk round the outside with the outside on the right, from the lowest point.
+    let start = -1;
+    for (const n of next.keys()) if (start < 0 || nodes[n][1] < nodes[start][1]) start = n;
+    if (start < 0) return [];
+    const angle = (a, b) => Math.atan2(nodes[b][1] - nodes[a][1], nodes[b][0] - nodes[a][0]);
+    const turn = (from, back) => {
+      let best = -1, least = Infinity;
+      for (const n of next.get(from)) {
+        let d = angle(from, n) - back;
+        while (d <= 1e-12) d += 2 * Math.PI; // straight back is the last choice
+        if (d < least) { least = d; best = n; }
+      }
+      return best;
+    };
+    const first = turn(start, -Math.PI / 2);
+    const ring = [];
+    let a = start, b = first;
+    for (let i = 0; i <= edges * 2; i++) {
+      // Going out and back along a loose end adds nothing: drop it.
+      if (ring.length > 1 && ring[ring.length - 2] === b) ring.pop();
+      else ring.push(a);
+      const c = turn(b, angle(b, a));
+      a = b;
+      b = c;
+      if (a === start && b === first) break;
+    }
+    while (ring.length > 2 && ring[1] === ring[ring.length - 1]) { ring.shift(); ring.pop(); }
+    return ring.map((n) => nodes[n]);
+  }
+
+  class FieldTracker {
+    constructor() {
       this.origin = null; // {lat, lon}
-      this.lines = []; // [[ [x, y], ... ], ...] in metres from origin
+      this.points = []; // [[x, y], ...] in metres from origin
       this.distance = 0;
-      this.gaps = 0; // times the GPS went silent while working
+      this.gaps = 0; // times the GPS went silent while driving
       this.speed = 0;
       this.position = null;
-      this.chunks = new Map();
       this.breakLine();
     }
 
-    /** Implement lifted, paused or signal lost: the next fix starts a new line. */
+    /** Paused or signal lost: the next fix is joined to the last one by a straight line. */
     breakLine() {
-      if (this.anchor && this.position && this.line) {
-        const d = Math.hypot(this.position.x - this.anchor.x, this.position.y - this.anchor.y);
-        if (d > 1 && d < MIN_STEP * 2) this._push(this.position.x, this.position.y);
-      }
-      this.anchor = null;
-      this.line = null;
       this.lastFix = null;
+      this.lastTime = null;
       this.fastCount = 0;
       this.speed = 0;
     }
 
+    /** Adds the last few metres, too short for a recorded step of their own. */
+    finish() {
+      const last = this.points[this.points.length - 1];
+      if (last && this.position && dist(last, this.position) > 0.5) this._push(this.position);
+    }
+
     project(lat, lon) {
       const m = metresPerDegree(this.origin.lat);
-      return { x: (lon - this.origin.lon) * m.lon, y: (lat - this.origin.lat) * m.lat };
+      return [(lon - this.origin.lon) * m.lon, (lat - this.origin.lat) * m.lat];
     }
 
     unproject(x, y) {
@@ -121,330 +189,83 @@
       if (!(fix.accuracy <= MAX_ACCURACY)) return "weak";
       if (!this.origin) this.origin = { lat: fix.lat, lon: fix.lon };
       const p = this.project(fix.lat, fix.lon);
-
       if (this.lastFix !== null && fix.time - this.lastFix > MAX_GAP_MS) {
         this.breakLine();
         this.gaps++;
       }
-      if (!this.anchor) {
-        this._start(p, fix.time);
+      const resumed = this.lastFix === null;
+      this.lastFix = fix.time;
+      const last = this.points[this.points.length - 1];
+      if (!last) {
+        this._push(p);
+        this.lastTime = fix.time;
         return "start";
       }
 
-      const d = Math.hypot(p.x - this.anchor.x, p.y - this.anchor.y);
-      const dt = Math.max(0.2, (fix.time - this.anchor.time) / 1000);
+      const d = dist(p, last);
+      const dt = resumed ? Infinity : Math.max(0.2, (fix.time - this.lastTime) / 1000);
       const reported = typeof fix.speed === "number" && fix.speed >= 0 ? fix.speed : null;
-
-      if ((d > MIN_STEP * 2 && d / dt > MAX_SPEED) || (reported !== null && reported > MAX_SPEED)) {
-        // One wild fix is ignored; several in a row mean the machine really moved there.
-        this.lastFix = fix.time;
-        if (++this.fastCount >= 3) {
-          this.position = null;
-          this.breakLine();
-          this._start(p, fix.time);
-        }
-        this.speed = reported !== null ? reported : d / dt;
-        return "fast";
+      if (d > MIN_STEP * 2 && d / dt > MAX_SPEED) {
+        // One wild fix is ignored; several in a row mean the machine really is there.
+        if (++this.fastCount < 4) return "fast";
       }
       this.fastCount = 0;
-      this.lastFix = fix.time;
+      if (resumed) this.lastTime = fix.time;
 
-      // Standing still: GPS keeps drifting, do not count the drift.
-      const still = reported !== null ? reported < 0.3 : d / dt < 0.3;
+      // Standing still: GPS keeps drifting, do not draw the drift.
+      const still = !resumed && (reported !== null ? reported < 0.3 : d / dt < 0.3);
       if (still && d < Math.max(MIN_STEP, fix.accuracy)) {
         this.speed = 0;
         return "still";
       }
       this.position = p;
-      if (d < MIN_STEP) {
-        if (reported !== null) this.speed = reported;
-        return "near";
-      }
-      this.speed = reported !== null ? reported : d / dt;
-      this._push(p.x, p.y);
-      this.anchor.time = fix.time;
+      if (reported !== null) this.speed = reported;
+      if (d < MIN_STEP) return "near";
+      if (reported === null) this.speed = d / dt;
+      this._push(p);
+      this.lastTime = fix.time;
       return "moved";
     }
 
-    _start(p, time) {
-      this.anchor = { x: p.x, y: p.y, time };
-      this.position = p;
-      this.lastFix = time;
-      this.line = null;
-    }
-
-    _push(x, y) {
-      if (!this.line) {
-        this.line = [[round(this.anchor.x), round(this.anchor.y)]];
-        this.lines.push(this.line);
-      }
-      const a = this.line[this.line.length - 1];
-      const b = [round(x), round(y)];
-      if (this.line.length > 1) this._paint(a, a); // round the joint on bends
-      this._paint(a, b);
-      this.line.push(b);
-      const step = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      this._remember(a, b, step);
-      this.distance += step;
-      this.anchor.x = x;
-      this.anchor.y = y;
-    }
-
-    // Marks cells whose centre is inside the swath a-b (or the disc at a, when a === b).
-    _paint(a, b) {
-      const r = this.width / 2;
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
-      const len = Math.hypot(dx, dy);
-      const x0 = Math.floor((Math.min(a[0], b[0]) - r) / CELL);
-      const x1 = Math.floor((Math.max(a[0], b[0]) + r) / CELL);
-      const y0 = Math.floor((Math.min(a[1], b[1]) - r) / CELL);
-      const y1 = Math.floor((Math.max(a[1], b[1]) + r) / CELL);
-      for (let cy = y0; cy <= y1; cy++) {
-        const py = (cy + 0.5) * CELL - a[1];
-        for (let cx = x0; cx <= x1; cx++) {
-          const px = (cx + 0.5) * CELL - a[0];
-          if (len === 0) {
-            if (px * px + py * py >= r * r) continue;
-          } else {
-            const along = (px * dx + py * dy) / len;
-            const side = (px * dy - py * dx) / len;
-            // Half-open, so a cell centre exactly on both edges is not counted twice.
-            if (along < 0 || along > len || side >= r - 1e-9 || side < -r - 1e-9) continue;
-          }
-          const kx = Math.floor(cx / CHUNK);
-          const ky = Math.floor(cy / CHUNK);
-          const key = kx + "," + ky;
-          let chunk = this.chunks.get(key);
-          if (!chunk) {
-            chunk = { kx, ky, cells: new Uint8Array(CHUNK * CHUNK) };
-            this.chunks.set(key, chunk);
-          }
-          chunk.cells[(cy - ky * CHUNK) * CHUNK + (cx - kx * CHUNK)] = 1;
-        }
-      }
-    }
-
-    // Middle of each step with its direction, for finding the pass next to it.
-    _remember(a, b, step) {
-      if (step < 0.5) return;
-      const p = { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, ux: (b[0] - a[0]) / step, uy: (b[1] - a[1]) / step, at: this.distance, half: step / 2 };
-      this.points.push(p);
-      const key = Math.floor(p.x / HASH) + "," + Math.floor(p.y / HASH);
-      const square = this.near.get(key);
-      if (square) square.push(p);
-      else this.near.set(key, [p]);
-    }
-
-    /** Median sideways distance to the nearest parallel pass, or null if too few passes. */
-    _measureWidth() {
-      const every = Math.max(1, Math.floor(this.points.length / 500));
-      const found = [];
-      for (let i = 0; i < this.points.length; i += every) {
-        const p = this.points[i];
-        const kx = Math.floor(p.x / HASH), ky = Math.floor(p.y / HASH);
-        let left = Infinity, right = Infinity;
-        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
-          for (const q of this.near.get(kx + ox + "," + (ky + oy)) || []) {
-            if (Math.abs(q.at - p.at) < 20 || Math.abs(p.ux * q.ux + p.uy * q.uy) < 0.94) continue;
-            const dx = q.x - p.x, dy = q.y - p.y;
-            if (Math.abs(dx * p.ux + dy * p.uy) > p.half + q.half) continue;
-            const side = dx * p.uy - dy * p.ux;
-            if (side > 0.6) right = Math.min(right, side);
-            else if (side < -0.6) left = Math.min(left, -side);
-          }
-        }
-        if (left <= MAX_WIDTH) found.push(left);
-        if (right <= MAX_WIDTH) found.push(right);
-      }
-      if (found.length < 12) return null;
-      found.sort((a, b) => a - b);
-      return Math.max(MIN_WIDTH, found[Math.floor(found.length / 2)]);
-    }
-
-    _updateWidth() {
-      const width = this._measureWidth();
-      if (width === null || Math.abs(width - this.width) < 0.2) return;
-      this.width = Math.round(width * 10) / 10;
-      this.chunks.clear();
-      for (const line of this.lines) {
-        for (let i = 1; i < line.length; i++) {
-          if (i > 1) this._paint(line[i - 1], line[i - 1]);
-          this._paint(line[i - 1], line[i]);
-        }
-      }
-    }
-
-    landArea() {
-      return this.land().area;
+    _push(p) {
+      const q = [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100];
+      const last = this.points[this.points.length - 1];
+      if (last) this.distance += dist(last, q);
+      this.points.push(q);
+      this.position = q;
     }
 
     /**
-     * {area, rings, inside}: rings are [[lat, lon], ...], holes included (even-odd
-     * fill); inside is the whole area within the outer edges, holes counted too.
+     * {area, ring, closed}: ring is [[lat, lon], ...]. Until the path comes back near
+     * itself, closed is false and the last point is joined straight to the first.
      */
-    land() {
-      this._updateWidth();
-      const radius = Math.min(3, Math.max(2, this.width * 0.75));
-      const seen = new Set();
-      let area = 0, inside = 0;
-      const rings = [];
-      for (const [key, first] of this.chunks) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const group = [first];
-        for (let i = 0; i < group.length; i++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            for (let oy = -1; oy <= 1; oy++) {
-              const k = group[i].kx + ox + "," + (group[i].ky + oy);
-              if (!seen.has(k) && this.chunks.has(k)) {
-                seen.add(k);
-                group.push(this.chunks.get(k));
-              }
-            }
-          }
-        }
-        const part = closeGroup(group, radius);
-        area += part.area;
-        inside += part.inside;
-        for (const ring of part.rings) rings.push(ring.map((p) => this.unproject(p[0], p[1])));
-      }
-      return { area, rings, inside };
+    field() {
+      const pts = this.points;
+      if (pts.length < 3) return { area: 0, ring: [], closed: false };
+      const segments = [];
+      for (let i = 1; i < pts.length; i++) segments.push([i - 1, i]);
+      const loop = findLoop(pts);
+      const joint = loop || [0, pts.length - 1];
+      if (joint[1] - joint[0] > 1) segments.push([joint[1], joint[0]]);
+      const ring = outerEdge(pts, segments);
+      return { area: ringArea(ring), ring: ring.map((p) => this.unproject(p[0], p[1])), closed: !!loop };
     }
 
     toJSON() {
-      return { width: this.width, origin: this.origin, lines: this.lines, gaps: this.gaps };
+      return { origin: this.origin, points: this.points, gaps: this.gaps };
     }
 
     static fromJSON(data) {
-      const t = new PlowTracker(data.width);
+      const t = new FieldTracker();
       t.origin = data.origin;
       t.gaps = data.gaps || 0;
-      for (const line of data.lines) {
-        t.anchor = { x: line[0][0], y: line[0][1], time: 0 };
-        t.line = null;
-        for (let i = 1; i < line.length; i++) t._push(line[i][0], line[i][1]);
-      }
-      t.position = null;
+      // Version 1.1 and older kept the path in separate lines.
+      for (const p of data.points || (data.lines || []).flat()) t._push(p);
       t.breakLine();
       return t;
     }
   }
 
-  function round(v) {
-    return Math.round(v * 10) / 10;
-  }
-
-  // Walks the edges of the filled cells, keeping filled ground on the left.
-  function traceRings(filled, w, h) {
-    const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
-    const out = new Map(); // corner -> bit mask of directions leaving it
-    const W = w + 1;
-    const add = (corner, dir) => out.set(corner, (out.get(corner) || 0) | (1 << dir));
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        if (!filled(i)) continue;
-        if (!filled(i - w)) add(y * W + x, 0);
-        if (!filled(i + 1)) add(y * W + x + 1, 1);
-        if (!filled(i + w)) add((y + 1) * W + x + 1, 2);
-        if (!filled(i - 1)) add((y + 1) * W + x, 3);
-      }
-    }
-    const rings = [];
-    for (const start of out.keys()) {
-      while (out.get(start)) {
-        const ring = [];
-        let corner = start, dir = -1;
-        do {
-          const mask = out.get(corner);
-          let next = -1;
-          // Left turn first, so cells touching only at a corner stay separate.
-          for (const turn of dir < 0 ? [0, 1, 2, 3] : [1, 0, 3]) {
-            const d = dir < 0 ? turn : (dir + turn) % 4;
-            if (mask & (1 << d)) { next = d; break; }
-          }
-          out.set(corner, mask & ~(1 << next));
-          if (next !== dir) ring.push([corner % W, Math.floor(corner / W)]);
-          dir = next;
-          corner += DX[dir] + DY[dir] * W;
-        } while (corner !== start);
-        rings.push(ring);
-      }
-    }
-    return rings;
-  }
-
-  // Douglas-Peucker on a closed ring: turns the cell staircase into straight sides.
-  function simplifyRing(ring, tolerance) {
-    let far = 0, best = -1;
-    ring.forEach((p, i) => {
-      const d = Math.hypot(p[0] - ring[0][0], p[1] - ring[0][1]);
-      if (d > best) { best = d; far = i; }
-    });
-    const pts = [...ring, ring[0]];
-    const keep = new Uint8Array(pts.length);
-    keep[0] = keep[far] = 1;
-    const stack = [[0, far], [far, pts.length - 1]];
-    while (stack.length) {
-      const [a, b] = stack.pop();
-      const dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1];
-      const len = Math.hypot(dx, dy) || 1e-9;
-      let max = tolerance, at = -1;
-      for (let i = a + 1; i < b; i++) {
-        const d = Math.abs((pts[i][0] - pts[a][0]) * dy - (pts[i][1] - pts[a][1]) * dx) / len;
-        if (d > max) { max = d; at = i; }
-      }
-      if (at > 0) { keep[at] = 1; stack.push([a, at], [at, b]); }
-    }
-    return pts.slice(0, -1).filter((_, i) => keep[i]);
-  }
-
-  function closeGroup(group, radius) {
-    let kx0 = Infinity, ky0 = Infinity, kx1 = -Infinity, ky1 = -Infinity;
-    for (const c of group) {
-      kx0 = Math.min(kx0, c.kx);
-      kx1 = Math.max(kx1, c.kx);
-      ky0 = Math.min(ky0, c.ky);
-      ky1 = Math.max(ky1, c.ky);
-    }
-    const fullW = (kx1 - kx0 + 1) * CHUNK;
-    const fullH = (ky1 - ky0 + 1) * CHUNK;
-    const step = fullW * fullH > MAX_CELLS ? 2 : 1;
-    const cell = CELL * step;
-    const pad = Math.ceil(radius / cell) + 2;
-    const w = fullW / step + pad * 2;
-    const h = fullH / step + pad * 2;
-    const grid = new Uint8Array(w * h);
-    for (const c of group) {
-      const bx = ((c.kx - kx0) * CHUNK) / step + pad;
-      const by = ((c.ky - ky0) * CHUNK) / step + pad;
-      for (let y = 0; y < CHUNK; y += step) {
-        for (let x = 0; x < CHUNK; x += step) {
-          if (c.cells[y * CHUNK + x]) grid[(by + y / step) * w + bx + x / step] = 1;
-        }
-      }
-    }
-    const r2 = (radius / cell) * (radius / cell);
-    const near = squaredDistance(grid, 1, w, h);
-    for (let i = 0; i < grid.length; i++) grid[i] = near[i] <= r2 ? 1 : 0;
-    const inside = squaredDistance(grid, 0, w, h);
-    let n = 0;
-    for (let i = 0; i < grid.length; i++) if (inside[i] > r2) n++;
-    let hollow = 0;
-    const rings = traceRings((i) => inside[i] > r2, w, h)
-      .map((ring) => simplifyRing(ring, 0.9))
-      .filter((ring) => ring.length > 2)
-      .map((ring) => ring.map((p) => [(p[0] - pad) * cell + kx0 * CHUNK * CELL, (p[1] - pad) * cell + ky0 * CHUNK * CELL]));
-    for (const ring of rings) {
-      let twice = 0;
-      ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; twice += p[0] * q[1] - q[0] * p[1]; });
-      if (twice < 0) hollow -= twice / 2; // holes run the other way round
-    }
-    const area = n * cell * cell;
-    return { area, rings, inside: area + hollow };
-  }
-
-  root.PlowTracker = PlowTracker;
-  if (typeof module !== "undefined" && module.exports) module.exports = { PlowTracker, metresPerDegree };
+  root.FieldTracker = FieldTracker;
+  if (typeof module !== "undefined" && module.exports) module.exports = { FieldTracker, metresPerDegree };
 })(typeof self !== "undefined" ? self : globalThis);

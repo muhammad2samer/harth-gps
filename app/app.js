@@ -58,8 +58,10 @@ async function findDetail(lat, lon) {
 }
 new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($("map"));
 
-const shape = L.polygon([], { color: "#ffd21f", weight: 3, fillColor: "#ff8a00", fillOpacity: 0.3, interactive: false }).addTo(map);
-const track = L.polyline([], { color: "#fff", weight: 1.5, opacity: 0.8, interactive: false }).addTo(map);
+const shape = L.polygon([], { stroke: false, color: "#ffd21f", weight: 4, fillColor: "#ffd21f", fillOpacity: 0.22, interactive: false }).addTo(map);
+const track = L.polyline([], { color: "#ffd21f", weight: 4, interactive: false }).addTo(map); // the path driven
+const missing = L.polyline([], { color: "#fff", weight: 2.5, dashArray: "4 9", interactive: false }).addTo(map); // still to drive
+const startDot = L.circleMarker([0, 0], { radius: 7, color: "#23190f", weight: 3, fillColor: "#ffd21f", fillOpacity: 1, interactive: false });
 const halo = L.circle([0, 0], { radius: 0, stroke: false, fillColor: "#2467c9", fillOpacity: 0.2, interactive: false });
 const marker = L.circleMarker([0, 0], { radius: 10, color: "#fff", weight: 4, fillColor: "#2467c9", fillOpacity: 1, interactive: false });
 
@@ -102,12 +104,27 @@ function showHere() {
 
 function drawJob() {
   const t = job.tracker;
-  shape.setLatLngs(job.rings);
-  track.setLatLngs(t.lines.map((line) => line.map((p) => t.unproject(p[0], p[1]))));
+  if (job.done) {
+    showOutline(job.ring);
+    return;
+  }
+  const path = t.points.map((p) => t.unproject(p[0], p[1]));
+  if (path.length && t.position) path.push(t.unproject(t.position[0], t.position[1]));
+  shape.setStyle({ stroke: false }).setLatLngs(job.ring);
+  track.setLatLngs(path);
+  missing.setLatLngs(path.length > 2 && !job.closed ? [path[path.length - 1], path[0]] : []);
+  if (path.length) startDot.setLatLng(path[0]).addTo(map);
+}
+/** The finished plot: one clean outline, nothing else. */
+function showOutline(ring) {
+  clearDrawing();
+  shape.setStyle({ stroke: true }).setLatLngs(ring);
 }
 function clearDrawing() {
   shape.setLatLngs([]);
   track.setLatLngs([]);
+  missing.setLatLngs([]);
+  startDot.remove();
 }
 function fitShape() {
   const b = shape.getBounds();
@@ -146,7 +163,7 @@ function showFix(fix, result) {
   here = fix;
   showHere();
   const metres = Math.round(fix.accuracy);
-  if (result === "fast") gps("bad", "سرعة عالية، ما أحسبها حراثة");
+  if (result === "fast") gps("bad", "قفزة بالـ GPS، ما أحسبها");
   else if (fix.accuracy > 20) gps("bad", `الإشارة ضعيفة (${metres.toLocaleString("en-US")} م)`);
   else gps("good", `الموقع مضبوط (${metres} م)`);
 }
@@ -195,11 +212,11 @@ $("start").onclick = () => {
     native.clear();
     if (!startRecording()) return;
   }
-  openJob({ tracker: new PlowTracker(), activeMs: 0, startedAt: Date.now(), demo: false });
+  openJob({ tracker: new FieldTracker(), activeMs: 0, startedAt: Date.now(), demo: false });
   resume();
 };
 $("demo").onclick = () => {
-  openJob({ tracker: new PlowTracker(), activeMs: 0, startedAt: Date.now(), demo: true });
+  openJob({ tracker: new FieldTracker(), activeMs: 0, startedAt: Date.now(), demo: true });
   resume();
 };
 
@@ -214,7 +231,7 @@ function startRecording() {
 
 /* ---------- working ---------- */
 function openJob(data) {
-  job = { seq: 0, running: false, since: 0, land: 0, inside: 0, rings: [], done: false, gapsShown: data.tracker.gaps, ...data };
+  job = { seq: 0, running: false, since: 0, land: 0, ring: [], closed: false, done: false, gapsShown: data.tracker.gaps, ...data };
   nextArea = 0;
   $("setup").hidden = true;
   $("work").hidden = false;
@@ -261,7 +278,7 @@ function pause() {
   clearInterval(ticker);
   if (wakeLock) wakeLock.release().catch(() => {});
   wakeLock = null;
-  $("pause").textContent = "كمّل الحراثة";
+  $("pause").textContent = "كمّل";
   persist();
   refresh(true);
   if (native && !job.demo) watchLocation();
@@ -272,19 +289,23 @@ $("pause").onclick = () => {
 };
 
 $("finish").onclick = async () => {
-  if (!(await ask("خلصت الحراثة؟", "إي، خلصت"))) return;
+  if (!(await ask("خلصت حدود القطعة؟", "إي، خلصت"))) return;
   pause();
+  job.tracker.finish();
   job.done = true;
   refresh(true);
-  message(null);
-  if (!job.demo && !job.tracker.distance) localStorage.removeItem(KEY.current); // nothing was ploughed
-  else if (!job.demo) {
-    const rings = job.rings.map((r) => r.map((p) => [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]));
-    const item = { at: job.startedAt, land: Math.round(job.land), distance: Math.round(job.tracker.distance), ms: job.activeMs, inside: Math.round(job.inside), rings };
+  const open = !job.closed && job.land > 0 ? "الحدود ما انسدت، فسديتها بخط مستقيم من آخر نقطة للبداية. " : "";
+  message(open || null);
+  if (!job.demo && !job.land) { // too short to enclose anything
+    localStorage.removeItem(KEY.current);
+    message("المشي قليل وما طلعت مساحة. افتر على حدود القطعة كلها.");
+  } else if (!job.demo) {
+    const ring = job.ring.map((p) => [Number(p[0].toFixed(7)), Number(p[1].toFixed(7))]);
+    const item = { at: job.startedAt, land: Math.round(job.land), distance: Math.round(job.tracker.distance), ms: job.activeMs, ring };
     // The unfinished copy is dropped only once the result is safely stored.
     if (save(KEY.history, [item, ...(load(KEY.history) || [])])) {
       localStorage.removeItem(KEY.current);
-      message("انحفظ الشغل، تلكاه بـ «أشغالي».");
+      message(open + "انحفظت القطعة، تلكاها بـ «قطعي».");
     } else message("ما كدرت أحفظ النتيجة بالموبايل. اكتبها عندك قبل ما ترجع.");
   }
   $("actions").hidden = true;
@@ -312,7 +333,7 @@ function tick() {
     takeRecorded();
     if (!native.recording()) { // the phone stopped it
       pause();
-      message("الموبايل وقّف الحساب. اضغط «كمّل الحراثة»، وخلي بطارية التطبيق «غير مقيدة» من الإعدادات.");
+      message("الموبايل وقّف الحساب. اضغط «كمّل»، وخلي بطارية التطبيق «غير مقيدة» من الإعدادات.");
       return;
     }
   }
@@ -321,7 +342,7 @@ function tick() {
   const n = job.tracker.gaps;
   if (n !== job.gapsShown) {
     job.gapsShown = n;
-    message(`الإشارة انقطعت ${n === 1 ? "مرة" : n + " مرات"}، والمشي وقت الانقطاع ما انحسب.${native ? "" : " خلي الشاشة مفتوحة."}`, 15);
+    message(`الإشارة انقطعت ${n === 1 ? "مرة" : n + " مرات"}، ووصلت مكان الانقطاع بخط مستقيم.${native ? "" : " خلي الشاشة مفتوحة."}`, 15);
   }
   if (Date.now() - lastSave > 5000) persist();
   refresh(false);
@@ -340,24 +361,22 @@ function persist() {
 function refresh(force) {
   const now = performance.now();
   if (force || now >= nextArea) {
-    const land = job.tracker.land();
-    job.land = land.area;
-    job.inside = land.inside;
-    job.rings = land.rings;
+    const field = job.tracker.field();
+    job.land = field.area;
+    job.ring = field.ring;
+    if (field.closed && !job.closed && job.running) message("انسدت الحدود. إذا كملت القطعة اضغط «خلصت».", 15);
+    job.closed = field.closed;
     drawJob();
     const took = performance.now() - now;
     nextArea = performance.now() + Math.max(job.demo ? 150 : 900, took * 20); // spare the battery on big fields
   }
-  showFacts(job.land, job.tracker.distance, job.activeMs + (job.running ? Date.now() - job.since : 0), job.tracker.speed, job.inside);
+  showFacts(job.land, job.tracker.distance, job.activeMs + (job.running ? Date.now() - job.since : 0), job.tracker.speed);
 }
-function showFacts(land, distance, ms, speed, inside) {
+function showFacts(land, distance, ms, speed) {
   const min = Math.floor(ms / 60000);
   $("area").textContent = donum(land);
-  // Driving round the edge leaves the middle unploughed; show that whole plot separately.
-  $("inside").hidden = !(inside - land > Math.max(150, land * 0.1));
-  $("insideArea").textContent = donum(inside || 0);
   $("m2").textContent = Math.round(land).toLocaleString("en-US");
-  $("dist").textContent = (distance / 1000).toFixed(2);
+  $("dist").textContent = Math.round(distance).toLocaleString("en-US");
   $("time").textContent = Math.floor(min / 60) + ":" + String(min % 60).padStart(2, "0");
   $("speed").textContent = (speed * 3.6).toFixed(1);
 }
@@ -384,7 +403,7 @@ function listHistory() {
     del.className = "del";
     del.textContent = "حذف";
     del.onclick = async () => {
-      if (!(await ask("تحذف هذا الشغل؟ ما يرجع بعدين.", "إي، احذفه"))) return;
+      if (!(await ask("تحذف هذه القطعة؟ ما يرجع بعدين.", "إي، احذفها"))) return;
       save(KEY.history, (load(KEY.history) || []).filter((x) => x.at !== it.at));
       listHistory();
     };
@@ -397,8 +416,8 @@ function showOld(it) {
   $("work").hidden = false;
   $("actions").hidden = true;
   $("back").hidden = false;
-  showFacts(it.land, it.distance, it.ms, it.ms ? it.distance / (it.ms / 1000) : 0, it.inside);
-  shape.setLatLngs(it.rings);
+  showFacts(it.land, it.distance, it.ms, it.ms ? it.distance / (it.ms / 1000) : 0);
+  showOutline(it.ring || it.rings);
   map.invalidateSize({ pan: false });
   fitShape();
 }
@@ -438,15 +457,13 @@ function ask(text, yes) {
   });
 }
 
-// A pretend 50 x 100 m field (2 donum) beside the user, ploughed at 40x speed.
+// One lap round a pretend 50 x 100 m plot (2 donum) at 20x speed.
 function startDemo() {
-  const t = job.tracker, w = 2.5;
+  const t = job.tracker;
   if (!job.path) {
     job.path = [];
-    const n = Math.max(1, Math.ceil((50 - w) / w - 1e-9) + 1);
-    for (let i = 0; i < n; i++) {
-      const x = Math.min(w / 2 + i * w, 50 - w / 2);
-      for (let y = 0; y <= 100; y += 2) job.path.push([x, i % 2 ? 100 - y : y]);
+    for (let d = 0; d <= 300; d += 2) {
+      job.path.push(d <= 50 ? [d, 0] : d <= 150 ? [50, d - 50] : d <= 200 ? [200 - d, 100] : [0, 300 - d]);
     }
     job.step = 0;
     job.from = here && here.accuracy < 3000 ? here : { lat: 33.05, lon: 44.35 };
@@ -459,7 +476,7 @@ function startDemo() {
   gps("good", "تجربة: حركة وهمية مسرّعة");
   clearInterval(demoTimer);
   demoTimer = setInterval(() => {
-    for (let i = 0; i < 4 && job.step < job.path.length; i++, job.step++) {
+    for (let i = 0; i < 2 && job.step < job.path.length; i++, job.step++) {
       here = job.at(job.path[job.step]);
       t.addFix({ ...here, speed: 2, time: job.step * 1000 });
     }
@@ -468,7 +485,7 @@ function startDemo() {
     if (job.step >= job.path.length) {
       pause();
       $("pause").disabled = true;
-      message("خلصت التجربة. مساحة الحقل الوهمي 2 دونم بالضبط، قارنها بالرقم جوه.");
+      message("خلصت التجربة. مساحة القطعة الوهمية 2 دونم بالضبط، قارنها بالرقم جوه.");
     }
   }, 100);
 }
@@ -479,7 +496,7 @@ watchLocation();
 const unfinished = load(KEY.current);
 if (unfinished && unfinished.tracker && (unfinished.tracker.origin || unfinished.recorder)) {
   const rec = native && unfinished.recorder;
-  openJob({ tracker: PlowTracker.fromJSON(unfinished.tracker), activeMs: unfinished.activeMs, startedAt: unfinished.startedAt, demo: false, seq: rec ? rec.seq : 0 });
+  openJob({ tracker: FieldTracker.fromJSON(unfinished.tracker), activeMs: unfinished.activeMs, startedAt: unfinished.startedAt, demo: false, seq: rec ? rec.seq : 0 });
   if (rec && rec.running) {
     job.activeMs = rec.before;
     const last = takeRecorded();
@@ -492,8 +509,8 @@ if (unfinished && unfinished.tracker && (unfinished.tracker.origin || unfinished
     }
   }
   if (!job.running) {
-    $("pause").textContent = "كمّل الحراثة";
-    message("هذا شغل ما خلص من المرة السابقة. اضغط «كمّل الحراثة» أو «خلصت».");
+    $("pause").textContent = "كمّل";
+    message("هذه قطعة ما خلصت من المرة السابقة. اضغط «كمّل» أو «خلصت».");
     fitShape();
   }
 } else if (native && native.recording()) native.stop();

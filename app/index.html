@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>حاسبة الحراثة</title>
-<meta name="description" content="ترسم الأرض المحروثة على الخارطة وتحسب مساحتها بالدونم أثناء حركة المكينة">
+<meta name="description" content="تفتر على حدود القطعة، والبرنامج يرسمها على الخارطة ويطلع مساحتها بالدونم">
 <meta name="theme-color" content="#f6f3ea">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -25,9 +25,9 @@
 </div>
 
 <section class="sheet" id="setup">
-  <button class="big" id="start">ابدأ الحراثة</button>
+  <button class="big" id="start">ابدأ</button>
   <div class="links">
-    <button id="openHistory">أشغالي</button>
+    <button id="openHistory">قطعي</button>
     <button id="demo">تجربة</button>
     <button id="openHelp">شلون أستعمله؟</button>
   </div>
@@ -35,10 +35,9 @@
 
 <section class="sheet" id="work" hidden>
   <div class="readout"><b class="num" id="area">0.00</b><span>دونم<small><span class="num" id="m2">0</span> م²</small></span></div>
-  <p id="inside" hidden>داخل الحدود اللي مشيتها: <b><span class="num" id="insideArea"></span> دونم</b></p>
   <div class="facts">
-    <div><b class="num" id="dist">0.00</b><span>كيلومتر</span></div>
-    <div><b class="num" id="time">0:00</b><span>وقت الشغل</span></div>
+    <div><b class="num" id="dist">0</b><span>متر مشي</span></div>
+    <div><b class="num" id="time">0:00</b><span>الوقت</span></div>
     <div><b class="num" id="speed">0.0</b><span>كم بالساعة</span></div>
   </div>
   <div class="row" id="actions">
@@ -55,8 +54,8 @@
 </dialog>
 
 <dialog id="history">
-  <h2>أشغالي</h2>
-  <p id="none">بعد ما عندك شغل محفوظ. اضغط «ابدأ الحراثة» وأول شغل يطلع هنا.</p>
+  <h2>قطعي</h2>
+  <p id="none">بعد ما عندك قطعة محفوظة. اضغط «ابدأ» وأول قطعة تطلع هنا.</p>
   <ul id="list"></ul>
   <button class="plain" data-close>سد</button>
 </dialog>
@@ -64,9 +63,9 @@
 <dialog id="help">
   <h2>شلون أستعمله؟</h2>
   <p>ثبّت الموبايل بالمكينة بمكان يشوف السما، وخليه على الشاحنة.</p>
-  <p>اضغط «ابدأ الحراثة» من تنزل المحراث. المضلع ينرسم والمساحة تنحسب وانت تمشي. الدورة براس الخط ما تحتاج توقف.</p>
-  <p>البرنامج يعرف عرض الشغل وحده من المسافة بين خط وخط، فالرقم ينضبط أكثر بعد الخط الثاني.</p>
-  <p>إذا رفعت المحراث ورحت لمكان ثاني اضغط «وقف مؤقت»، وبعدين «كمّل».</p>
+  <p>اوقف على حد القطعة واضغط «ابدأ»، وافتر ويا الحدود. الخط الأصفر يمشي وياك.</p>
+  <p>من ترجع لنقطة البداية تنسد الحدود وتطلع المساحة. اضغط «خلصت» حتى تنحفظ.</p>
+  <p>المساحة هي اللي داخل مسار الموبايل بالضبط، فخلي المكينة أقرب ما يمكن من الحد.</p>
   <p id="keepOpen">خلي الشاشة مفتوحة على البرنامج. إذا انطفت أو فتحت برنامج ثاني، الحساب يوقف.</p>
   <p>الدونم هنا هو الدونم العراقي: 2500 متر مربع.</p>
   <button class="plain" data-close>فهمت</button>
